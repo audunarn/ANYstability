@@ -161,3 +161,48 @@ def test_inertia_requires_consistent_reference_and_does_not_add_virtual_mass():
     assert len(inertia.contributions) == 18
     assert sum(x[0][0] for _,x in inertia.contributions) == pytest.approx(inertia.tensor[0][0])
     assert inertia.radii != b.loading_inertia(b.load("grain"), allow_reference=True).radii
+
+def test_variable_arrangement_and_inertia():
+    import json
+    layout = [[4, ("New hold", 90, 0, 2, 8, 6, 4)],
+              [5, ("Test tank", 96, -3, 0, 10, 4, 2)],
+              [0, 2, ("Crane", 74, 2, 22, 12000)]]
+    s = b.load("grain", [0, 96*b.GRAIN.density], [0, .5], layout=layout)
+    assert s.holds[0].name == "Hold 5" and s.ballast[0].name == "Wing S"
+    assert s.holds[1].z == pytest.approx(3)
+    assert s.volume_ratios == pytest.approx((0, .5))
+    assert s.ballast[1].kg == 40*b.RHO
+    assert s.ballast[1].z == .5
+    assert s.ballast[1].fsm_kg_m == pytest.approx(b.RHO*10*4**3/12)
+    assert s.total.kg == pytest.approx(s.fixed[0].kg+s.fixed[1].kg+12000+96*b.GRAIN.density+40*b.RHO)
+    assert s.replay == b.load("grain").replay
+    assert s.arrangement.cargo[1].filled_height == pytest.approx(2.)
+    assert len(b.loading_inertia(s, allow_reference=True).radii) == 3
+    layout[0].clear()
+    assert b.load("grain", [0, 96*b.GRAIN.density], [0, .5],
+                  layout=json.loads(json.dumps(s.layout))) == s
+
+
+def test_no_compartments_and_added_mass():
+    a = b.load("ore", [], [], layout=((), (), (0,)))
+    assert not a.arrangement.cargo and not a.arrangement.ballast
+    assert a.total.kg == a.fixed[0].kg
+    assert min(b.loading_inertia(a, allow_reference=True).radii) > 0
+    s = b.load("ore")
+    layout = (*s.layout[:2], (*s.layout[2], ("Deck cargo", 95., 1., 20., 50000.)))
+    changed = b.load("ore", layout=layout)
+    assert b.calculate(changed, allow_reference=True).draft > b.calculate(s, allow_reference=True).draft
+    assert changed.total.kg-s.total.kg == 50000
+    assert b.loading_inertia(changed, allow_reference=True).radii != b.loading_inertia(s, allow_reference=True).radii
+
+
+@pytest.mark.parametrize("layout", [
+    ([], [], []), ([0, 0], [], [0]), ([True], [], [0]), ([], [6], [0]),
+    ([], [], [0, ("Lightship", 1, 1, 1, 1)]),
+    ([("Box", 2, 0, 0, 4, 10, 1)], [], [0]),
+    ([], [("Box", 96, 0, 0, 10, 1, math.nan)], [0]),
+    ([], [], [0, ("x", 90, 1, 3, -100)]),
+])
+def test_bad_layout(layout):
+    with pytest.raises(StabilityError):
+        b.load("ore", layout=layout)

@@ -87,6 +87,7 @@ class Study:
     fixed: tuple[Load, ...]
     total: Load
     replay: Load
+    layout: tuple
 
     @property
     def replay_gm(self):
@@ -106,8 +107,13 @@ class Study:
     @property
     def volume_ratios(self):
         """Schematic scale relative to the full-grain case, not tank calibration."""
-        return tuple((h.kg / self.reference.density) / (full / GRAIN.density)
-                     for h, full in zip(self.holds, GRAIN.holds))
+        return tuple(h.kg/(GRAIN.holds[key]/GRAIN.density*self.reference.density
+                           if type(key) is int else cap)
+                     for key, h, cap in zip(self.layout[0], self.holds, self.limits_kg))
+
+    @property
+    def custom(self):
+        return self.layout != _DEFAULT
 
 
 def _sum(rows):
@@ -125,31 +131,88 @@ def _numbers(values, limits, name):
     return result
 
 
-def load(case, holds_kg=None, ballast_fractions=None):
-    """Build an immutable study without solving. Holds run bow to stern."""
+_TANKS = tuple((f"{name} {side}", x, offset, bottom, length, width, height)
+               for name, x, y, bottom, length, width, height in _BALLAST
+               for side, offset in (("P", y), ("S", -y)))
+_DEFAULT = (tuple(range(len(_HOLDS))), tuple(range(len(_TANKS))), tuple(range(len(_FIXED)+1)))
+
+
+def _layout(layout):
+    """Preset IDs or (name, x, y, bottom, L, B, H) / (name, x, y, z, kg)."""
+    if layout is None:
+        return _DEFAULT
+    if type(layout) not in (tuple, list) or len(layout) != 3:
+        invalid("Expected holds, ballast and fixed loads")
+    groups = []
+    for kind, items in enumerate(layout):
+        if type(items) not in (tuple, list) or len(items) > 64:
+            invalid("Use at most 64 entries per group")
+        rows = []
+        for item in items:
+            if type(item) is int:
+                if item not in _DEFAULT[kind] or item in rows:
+                    invalid("Unknown or repeated preset entry")
+                rows.append(item)
+                continue
+            if type(item) not in (list, tuple) or len(item) != (5 if kind == 2 else 7):
+                invalid("Invalid load definition")
+            name = item[0]
+            if (type(name) is not str or not name.strip() or not name.isprintable()
+                    or len(name) > 40):
+                invalid("Supply a printable name up to 40 characters")
+            x, y, z = (real(v, "position") for v in item[1:4])
+            dims = tuple(real(v, "size or mass", positive=True) for v in item[4:])
+            if kind == 2:
+                if not (0 <= x <= LENGTH and abs(y) <= BEAM/2 and 0 <= z <= 2*DEPTH
+                        and dims[0] <= 1e8):
+                    invalid("Point load outside the teaching model limits")
+            else:
+                length, width, height = dims
+                span = min(x, LENGTH-x)-length/2
+                if (min(dims) < .01 or z < 0 or z+height > DEPTH
+                        or abs(y)+width/2 > BEAM/2*min(1., span/TAPER)):
+                    invalid("Box must fit inside the tapered hull")
+            rows.append((name.strip(), x, y, z, *dims))
+        groups.append(tuple(rows))
+    if not groups[2] or groups[2][0] != 0:
+        invalid("Retain lightship as the first structural load")
+    return tuple(groups)
+
+
+def load(case, holds_kg=None, ballast_fractions=None, *, layout=None):
+    """Build an immutable study. Preset IDs retain their own hydrostatic data."""
     if type(case) is not str or case not in ("ore", "grain"):
         invalid("Choose ore or grain")
     ref = ORE if case == "ore" else GRAIN
-    # Limit the exercise to unloading and restoring the published hold masses.
-    # Rounded volumes and densities do not reliably reproduce these masses.
-    limits = ref.holds
-    masses = ref.holds if holds_kg is None else _numbers(holds_kg, limits, "cargo mass")
-    fills = (0.,)*6 if ballast_fractions is None else _numbers(ballast_fractions, (1.,)*6, "ballast fraction")
+    keys = _layout(layout)
+    limits = tuple(ref.holds[k] if type(k) is int else k[4]*k[5]*k[6]*ref.density
+                   for k in keys[0])
+    masses = limits if holds_kg is None else _numbers(holds_kg, limits, "cargo mass")
+    n = len(keys[1])
+    fills = (0.,)*n if ballast_fractions is None else _numbers(ballast_fractions, (1.,)*n, "ballast fraction")
     holds = []
-    for i, (mass, (x0, z0, x1, z1)) in enumerate(zip(masses, _HOLDS)):
-        v0, v1 = ORE.holds[i]/ORE.density, GRAIN.holds[i]/GRAIN.density
-        ratio = (mass/ref.density-v0)/(v1-v0)
-        holds.append(Load(f"Hold {i+1}", mass, x0+ratio*(x1-x0), 0., z0+ratio*(z1-z0)))
+    for mass, i in zip(masses, keys[0]):
+        if type(i) is int:
+            x0, z0, x1, z1 = _HOLDS[i]
+            v0, v1 = ORE.holds[i]/ORE.density, GRAIN.holds[i]/GRAIN.density
+            ratio = (mass/ref.density-v0)/(v1-v0)
+            holds.append(Load(f"Hold {i+1}", mass, x0+ratio*(x1-x0), 0., z0+ratio*(z1-z0)))
+        else:
+            name, x, y, bottom, length, width, _ = i
+            holds.append(Load(name, mass, x, y, bottom+mass/(2*length*width*ref.density)))
     tanks = []
-    for name, x, y, bottom, length, width, height in _BALLAST:
-        for side, offset in (("P", y), ("S", -y)):
-            fill = fills[len(tanks)]
-            mass = RHO*length*width*height*fill
-            fsm = RHO*length*width**3/12 if 0 < fill < 1 else 0.
-            tanks.append(Load(f"{name} {side}", mass, x, offset, bottom+height*fill/2, fsm))
-    fixed = _FIXED + (ref.fuel,)
+    for key, fill in zip(keys[1], fills):
+        name, x, y, bottom, length, width, height = _TANKS[key] if type(key) is int else key
+        mass = RHO*length*width*height*fill
+        fsm = RHO*length*width**3/12 if 0 < fill < 1 else 0.
+        tanks.append(Load(name, mass, x, y, bottom+height*fill/2, fsm))
+    preset = _FIXED + (ref.fuel,)
+    fixed = tuple(preset[k] if type(k) is int else Load(k[0], k[4], *k[1:4]) for k in keys[2])
+    rows = (*fixed, *holds, *tanks)
+    if len({w.name.casefold() for w in rows}) != len(rows):
+        invalid("Use a unique name for each load")
     return Study(case, ref, tuple(holds), limits, tuple(tanks), fills, fixed,
-                 _sum((*fixed, *holds, *tanks)), _sum((*fixed, ref.cargo)))
+                 _sum(rows), _sum((*preset, ref.cargo)), keys)
 
 
 @dataclass(frozen=True)
@@ -170,10 +233,10 @@ def _inside(d, a, b):
 
 def _checked(study):
     if (type(study) is not Study or type(study.holds) is not tuple
-            or len(study.holds) != 5 or any(type(h) is not Load for h in study.holds)):
+            or len(study.holds) > 64 or any(type(h) is not Load for h in study.holds)):
         invalid("Expected a Training BULKER study")
     # Reject inconsistent snapshots, including changed derived fields.
-    original = load(study.case, tuple(h.kg for h in study.holds), study.fractions)
+    original = load(study.case, tuple(h.kg for h in study.holds), study.fractions, layout=study.layout)
     if original != study:
         raise StabilityError(ErrorCode.SOURCE_STALE, "Reload the changed study")
     return original
@@ -201,16 +264,21 @@ def _boxes(s):
     # z(V) = floor + V/(2 A). Clear beam between the two wing tanks.
     breadth = BEAM - 2*_BALLAST[-1][5]
     cargo = []
-    for i, (hold, fraction) in enumerate(zip(s.holds, s.volume_ratios)):
+    for i, hold, fraction in zip(s.layout[0], s.holds, s.volume_ratios):
+        if type(i) is not int:
+            cargo.append(LoadBox(hold, *i[4:], fraction, i[6]*fraction))
+            continue
         _, z0, _, z1 = _HOLDS[i]
         volume = GRAIN.holds[i]/GRAIN.density
         area = (volume - ORE.holds[i]/ORE.density)/(2*(z1-z0))
         cargo.append(LoadBox(hold, area/breadth, breadth, volume/area, fraction,
                              hold.kg/(s.reference.density*area)))
-    tanks = tuple(LoadBox(tank, *_BALLAST[i//2][-3:], s.fractions[i],
-                          _BALLAST[i//2][-1]*s.fractions[i])
-                  for i, tank in enumerate(s.ballast))
-    return tuple(cargo), tanks
+    tanks = []
+    for key, tank, fraction in zip(s.layout[1], s.ballast, s.fractions):
+        dims = (_TANKS[key] if type(key) is int else key)[4:]
+        tanks.append(LoadBox(tank, *dims, fraction, dims[2]*fraction))
+    return tuple(cargo), tuple(tanks)
+
 
 
 @dataclass(frozen=True)

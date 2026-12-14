@@ -14,6 +14,29 @@ study = load("ore", ballast_fractions=(0.25, 0, 0, 0, 0, 0))
 preview = calculate(study, allow_reference=True)
 ```
 
+## Variable arrangements
+
+The optional `layout` argument contains the ordered holds, tanks and fixed loads.
+Each group has up to 64 entries. Zero-based preset IDs preserve the original
+component definitions after other entries are removed. ID 0 in the fixed
+group is the structural lightship and must remain first. Custom boxes use
+`(name, x, y, bottom, length, width, height)` in metres. Custom point masses
+use `(name, x, y, z, kg)`. Hold masses and tank fractions follow the selected
+order. Only the active ledger changes. Published and replay values remain
+the preset references.
+
+```python
+study = load("grain", [100000], [.5], layout=(
+    [("Cargo", 96, 0, 2, 10, 6, 4)],
+    [("Tank", 96, 0, 0, 10, 4, 2)],
+    [0, ("Equipment", 80, 1, 18, 25000)],
+))
+```
+
+The owner checks individual custom boxes against the hull. It does not
+check space conflicts between compartments. Empty groups and non-equilibrating
+loads can be edited. Calculation may refuse them at the existing model limits.
+
 ## Three comparisons
 
 1. The published NAPA references stay fixed. All masses are converted to kg
