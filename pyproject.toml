@@ -18,6 +18,9 @@ floating = ["numpy>=1.26"]
 [project.scripts]
 anystability = "anystability.cli:main"
 
+[project.entry-points."anymcp.providers"]
+stability = "anystability.mcp_provider:provider"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
