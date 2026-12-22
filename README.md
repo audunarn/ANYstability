@@ -127,7 +127,8 @@ engineering equilibrium and GZ workflow needs numpy and the pinned owner build,
 is unqualified, and runs only on a saved study whose owner wheel lies under the
 server root. Missing owners are typed refusals. Nothing is written.
 A saved result is never used to seed a calculation. `result` shows the latest
-run, also a failed one; the last 8 runs stay available by `result_identity`.
+run that returned a result, also an incomplete one. The last 8 stay available by
+`result_identity`; `list_runs` names them.
 Points, failures and openings are paged.
 
 ## License

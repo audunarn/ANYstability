@@ -226,10 +226,9 @@ def test_no_later_run_can_lose_a_complete_result(saved_study):
     for name, arguments in _failing_runs(saved_study):
         made = one.call(name, arguments)
         assert made["status"] != "complete" and made["result_identity"] != good["result_identity"]
-        assert one.call("result", {}) == {**made, "results_held": one.call("result", {})["results_held"]}  # the latest run
-        kept = one.call("result", {"result_identity": good["result_identity"]})
-        assert {key: kept[key] for key in good} == good
-    held = one.call("result", {})["results_held"]
+        assert one.call("result", {}) == made  # the latest run, and not a byte more
+        assert one.call("result", {"result_identity": good["result_identity"]}) == good
+    held = one.call("result", {"list_runs": True})["results_held"]
     assert [item["result_identity"] for item in held][0] == good["result_identity"] and len(held) == 5
     assert held[0] == {"result_identity": good["result_identity"], "operation": "gz_curve", "status": "complete",
                        "points": good["points"]["total"], "failures": 0}
@@ -240,7 +239,7 @@ def test_results_are_held_up_to_a_limit_and_a_dropped_one_is_named(saved_study):
     ask = dict(study_path="s.json", profile="preview", mode="free_trim")
     runs = [one.call("gz_curve", dict(ask, heels_rad=[-0.001 * n, 0.001 * n]))["result_identity"] for n in range(1, 11)]
     assert len(set(runs)) == 10
-    held = [item["result_identity"] for item in one.call("result", {})["results_held"]]
+    held = [item["result_identity"] for item in one.call("result", {"list_runs": True})["results_held"]]
     assert held == runs[-8:]
     with pytest.raises(ValueError) as caught:
         one.call("result", {"result_identity": runs[0]})
@@ -257,7 +256,11 @@ def test_repeating_a_run_keeps_both(saved_study):
 
 
 def test_result_without_a_run_or_with_two_sources_is_refused(saved_study):
+    assert session(saved_study).call("result", {"list_runs": True}) == {"results_held": []}
     for arguments, code in (({}, "NO_RESULT"), ({"result_identity": "sha256:0"}, "NO_RESULT"),
+                            ({"list_runs": True, "study_path": "s.json"}, "BAD_ARGUMENTS"),
+                            ({"list_runs": True, "result_identity": "sha256:0"}, "BAD_ARGUMENTS"),
+                            ({"list_runs": True, "limit": 1}, "BAD_ARGUMENTS"),
                             ({"study_path": "s.json", "result_identity": "sha256:0"}, "BAD_ARGUMENTS")):
         with pytest.raises(ValueError) as caught:
             session(saved_study).call("result", arguments)

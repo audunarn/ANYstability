@@ -110,6 +110,7 @@ _OPERATIONS = (
      "summary": "Page the points, metrics and failures of the latest run, an earlier run or a saved study result",
      "input_schema": _schema({"study_path": _text("saved study with a result; omit for a run of this session"),
                               "result_identity": _text("result_identity of an earlier run; omit for the latest run"),
+                              "list_runs": {"type": "boolean", "description": "true lists only the runs still held"},
                               **_PAGE})},
 )
 
@@ -123,7 +124,8 @@ _GUIDE = (
     "need numpy and the pinned ANYgeometry 0.4.8 install plus its wheel; the two pins need separate "
     "environments. The capability matrix lists free-floating and GZ as not implemented/not qualified "
     "although the CLI has these commands: treat such results as unqualified. No criteria or rule check. "
-    "result shows the latest run, also a failed one; the last 8 runs stay available by result_identity. "
+    "result shows the latest run that returned a result, also an incomplete one; the last 8 stay available by "
+    "result_identity (list_runs names them). "
     "Results are not saved."
 )
 
@@ -361,6 +363,10 @@ class _Session:
         return self._run(arguments, curve=True)
 
     def _result(self, arguments: dict) -> dict:
+        if arguments.get("list_runs"):
+            if len(arguments) > 1:
+                raise ProviderError("BAD_ARGUMENTS", "list_runs takes no other argument")
+            return {"results_held": self._held()}
         if "study_path" in arguments:
             if "result_identity" in arguments:
                 raise ProviderError("BAD_ARGUMENTS", "give study_path or result_identity, not both")
@@ -375,7 +381,7 @@ class _Session:
         if identity not in self._results:
             raise ProviderError("NO_RESULT", f"that result is not held; the last {_RESULTS_HELD} runs are",
                                 "$.result_identity", {"results_held": held})
-        return {**_summarise(self._results[identity][1], arguments), "results_held": held}
+        return _summarise(self._results[identity][1], arguments)
 
 
 class _Provider:
