@@ -162,20 +162,6 @@ def save_study(root, name="s.json", result=None, **changes):
     w.save_stability_study(made, root / name, result=result(made) if result else None)
 
 
-def test_a_refused_calculation_keeps_the_last_good_result(saved_study):
-    save_study(saved_study, "no.json", allow_development=False)
-    one = session(saved_study)
-    good = one.call("equilibrium", {"study_path": "s.json"})
-    refused = one.call("equilibrium", {"study_path": "no.json"})
-    assert refused["status"] == "refused" and refused["kept_for_result"] is False
-    assert one.call("result", {})["result_identity"] == good["result_identity"]
-    alone = session(saved_study)
-    alone.call("equilibrium", {"study_path": "no.json"})
-    with pytest.raises(ValueError) as caught:
-        alone.call("result", {})
-    assert caught.value.code == "NO_RESULT"
-
-
 def test_a_large_equilibrium_is_paged(saved_study):
     openings = [dict(name=f"opening-{index:04d}", point_body_m=[0.0, 0.0, -5.0], closing_status="open",
                      limits_intact=True) for index in range(600)]
@@ -220,21 +206,59 @@ def test_an_oversized_integer_is_a_bad_argument():
     assert caught.value.code == "BAD_ARGUMENTS"
 
 
-def test_an_unresolved_equilibrium_keeps_the_last_good_result(saved_study):
-    one = session(saved_study)
-    good = one.call("equilibrium", {"study_path": "s.json"})
-    draft = good["equilibrium"]["pose"]["origin_z_m"] if "pose" in good["equilibrium"] else -1.0
-    save_study(saved_study, "off.json", pose_bounds=[[draft + 0.07, draft + 0.1], [-0.5, 0.5], [-0.3, 0.3]],
-               initial_pose={**study().to_dict()["initial_pose"], "origin_z_m": draft + 0.08})
-    lost = one.call("equilibrium", {"study_path": "off.json"})
-    assert lost["equilibrium"] is None and lost["kept_for_result"] is False
-    assert one.call("result", {})["result_identity"] == good["result_identity"]
+# -- result: the latest run, and every earlier one by its identity -----------
+def _failing_runs(root):
+    """Runs that answer less than a good one: refused, unresolved, no points, equilibrium point only."""
+
+    save_study(root, "no.json", allow_development=False)
+    save_study(root, "off.json", pose_bounds=[[0.9, 1.0], [-0.5, 0.5], [-0.3, 0.3]],
+               initial_pose={**study().to_dict()["initial_pose"], "origin_z_m": 0.95})
+    curve = dict(study_path="s.json", profile="preview")
+    return [("equilibrium", {"study_path": "no.json"}), ("equilibrium", {"study_path": "off.json"}),
+            ("gz_curve", dict(curve, mode="fixed_trim", fixed_trim_rad=0.25, heels_rad=[-0.001, 0.001])),
+            ("gz_curve", dict(curve, mode="free_trim", heels_rad=[-0.5, 0.5]))]
 
 
-def test_a_curve_without_points_keeps_the_last_good_curve(saved_study):
+def test_no_later_run_can_lose_a_complete_result(saved_study):
     one = session(saved_study)
-    ask = dict(study_path="s.json", profile="preview", heels_rad=[-0.001, 0.001])
-    good = one.call("gz_curve", dict(ask, mode="free_trim"))
-    lost = one.call("gz_curve", dict(ask, mode="fixed_trim", fixed_trim_rad=0.25))
-    assert good["points"]["total"] > 0 and lost["points"]["total"] == 0 and lost["kept_for_result"] is False
-    assert one.call("result", {})["result_identity"] == good["result_identity"]
+    good = one.call("gz_curve", dict(study_path="s.json", profile="preview", mode="free_trim", heels_rad=[-0.001, 0.001]))
+    assert good["status"] == "complete"
+    for name, arguments in _failing_runs(saved_study):
+        made = one.call(name, arguments)
+        assert made["status"] != "complete" and made["result_identity"] != good["result_identity"]
+        assert one.call("result", {}) == {**made, "results_held": one.call("result", {})["results_held"]}  # the latest run
+        kept = one.call("result", {"result_identity": good["result_identity"]})
+        assert {key: kept[key] for key in good} == good
+    held = one.call("result", {})["results_held"]
+    assert [item["result_identity"] for item in held][0] == good["result_identity"] and len(held) == 5
+    assert held[0] == {"result_identity": good["result_identity"], "operation": "gz_curve", "status": "complete",
+                       "points": good["points"]["total"], "failures": 0}
+
+
+def test_results_are_held_up_to_a_limit_and_a_dropped_one_is_named(saved_study):
+    one = session(saved_study)
+    ask = dict(study_path="s.json", profile="preview", mode="free_trim")
+    runs = [one.call("gz_curve", dict(ask, heels_rad=[-0.001 * n, 0.001 * n]))["result_identity"] for n in range(1, 11)]
+    assert len(set(runs)) == 10
+    held = [item["result_identity"] for item in one.call("result", {})["results_held"]]
+    assert held == runs[-8:]
+    with pytest.raises(ValueError) as caught:
+        one.call("result", {"result_identity": runs[0]})
+    assert caught.value.code == "NO_RESULT" and caught.value.details["results_held"][-1]["result_identity"] == runs[-1]
+
+
+def test_repeating_a_run_keeps_both(saved_study):
+    one = session(saved_study)
+    runs = [one.call("equilibrium", {"study_path": "s.json"}) for _ in range(2)]
+    made = one.call("result", {})
+    assert made["result_identity"] == runs[1]["result_identity"]
+    for run in runs:
+        assert one.call("result", {"result_identity": run["result_identity"]})["equilibrium"] == run["equilibrium"]
+
+
+def test_result_without_a_run_or_with_two_sources_is_refused(saved_study):
+    for arguments, code in (({}, "NO_RESULT"), ({"result_identity": "sha256:0"}, "NO_RESULT"),
+                            ({"study_path": "s.json", "result_identity": "sha256:0"}, "BAD_ARGUMENTS")):
+        with pytest.raises(ValueError) as caught:
+            session(saved_study).call("result", arguments)
+        assert caught.value.code == code

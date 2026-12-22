@@ -107,10 +107,13 @@ _OPERATIONS = (
          "limit": _PAGE["limit"],
      }, ("study_path", "profile", "mode"))},
     {"name": "result", "effect": "read",
-     "summary": "Page the points, metrics and failures of a saved study result or the last computed one",
-     "input_schema": _schema({"study_path": _text("saved study with a result; omit for the last computation"),
+     "summary": "Page the points, metrics and failures of the latest run, an earlier run or a saved study result",
+     "input_schema": _schema({"study_path": _text("saved study with a result; omit for a run of this session"),
+                              "result_identity": _text("result_identity of an earlier run; omit for the latest run"),
                               **_PAGE})},
 )
+
+_RESULTS_HELD = 8
 
 _GUIDE = (
     "Static stability development code; nothing here is production, statutory or certified. SI; body x "
@@ -120,7 +123,8 @@ _GUIDE = (
     "need numpy and the pinned ANYgeometry 0.4.8 install plus its wheel; the two pins need separate "
     "environments. The capability matrix lists free-floating and GZ as not implemented/not qualified "
     "although the CLI has these commands: treat such results as unqualified. No criteria or rule check. "
-    "A refused calculation does not replace the last result. Results are not saved."
+    "result shows the latest run, also a failed one; the last 8 runs stay available by result_identity. "
+    "Results are not saved."
 )
 
 
@@ -210,7 +214,7 @@ def _summarise(result: Any, arguments: Mapping[str, Any]) -> dict:
 class _Session:
     def __init__(self, context: Mapping[str, Any]) -> None:
         self._context = context
-        self._last: Any = None
+        self._results: dict[str, tuple[str, Any]] = {}  # identity -> (operation, result), latest last
 
     def call(self, name: str, arguments: Mapping[str, Any]) -> dict:
         schema = next((item["input_schema"] for item in _OPERATIONS if item["name"] == name), None)
@@ -220,7 +224,15 @@ class _Session:
         return getattr(self, "_" + name)(dict(arguments))
 
     def close(self) -> None:
-        self._last = None
+        self._results.clear()
+
+    def _held(self) -> list[dict]:
+        made = []
+        for identity, (operation, result) in self._results.items():
+            data = result.to_dict()
+            made.append({"result_identity": identity, "operation": operation, "status": data["status"],
+                         "points": len(data["points"]), "failures": len(data["failures"])})
+        return made
 
     def _capabilities(self, arguments: dict) -> dict:
         from .services import capabilities
@@ -335,10 +347,11 @@ class _Session:
                 error = failure["error"]
                 if error["code"] == "PROVIDER_UNAVAILABLE":
                     raise ProviderError(error["code"], error["message"], details=error.get("details"))
-        # A run that gave no answer must not replace one that did.
-        if data["status"] == "refused" or not (data["points"] if curve else data["equilibrium"]):
-            return {**_summarise(result, arguments), "kept_for_result": False}
-        self._last = result
+        # Hold every run and judge none: which one is worth keeping is the caller's choice.
+        self._results.pop(result.identity, None)
+        self._results[result.identity] = ("gz_curve" if curve else "equilibrium", result)
+        while len(self._results) > _RESULTS_HELD:
+            del self._results[next(iter(self._results))]
         return _summarise(result, arguments)
 
     def _equilibrium(self, arguments: dict) -> dict:
@@ -349,12 +362,20 @@ class _Session:
 
     def _result(self, arguments: dict) -> dict:
         if "study_path" in arguments:
+            if "result_identity" in arguments:
+                raise ProviderError("BAD_ARGUMENTS", "give study_path or result_identity, not both")
             result = self._study(arguments["study_path"])[1]
-        else:
-            result = self._last
-        if result is None:
+            if result is None:
+                raise ProviderError("NO_RESULT", "the study file holds no result")
+            return _summarise(result, arguments)
+        held = self._held()
+        if not held:
             raise ProviderError("NO_RESULT", "no result: run equilibrium or gz_curve, or name a study holding one")
-        return _summarise(result, arguments)
+        identity = arguments.get("result_identity", held[-1]["result_identity"])
+        if identity not in self._results:
+            raise ProviderError("NO_RESULT", f"that result is not held; the last {_RESULTS_HELD} runs are",
+                                "$.result_identity", {"results_held": held})
+        return {**_summarise(self._results[identity][1], arguments), "results_held": held}
 
 
 class _Provider:
