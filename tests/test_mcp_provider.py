@@ -229,3 +229,12 @@ def test_an_unresolved_equilibrium_keeps_the_last_good_result(saved_study):
     lost = one.call("equilibrium", {"study_path": "off.json"})
     assert lost["equilibrium"] is None and lost["kept_for_result"] is False
     assert one.call("result", {})["result_identity"] == good["result_identity"]
+
+
+def test_a_curve_without_points_keeps_the_last_good_curve(saved_study):
+    one = session(saved_study)
+    ask = dict(study_path="s.json", profile="preview", heels_rad=[-0.001, 0.001])
+    good = one.call("gz_curve", dict(ask, mode="free_trim"))
+    lost = one.call("gz_curve", dict(ask, mode="fixed_trim", fixed_trim_rad=0.25))
+    assert good["points"]["total"] > 0 and lost["points"]["total"] == 0 and lost["kept_for_result"] is False
+    assert one.call("result", {})["result_identity"] == good["result_identity"]
