@@ -1,4 +1,5 @@
 """The ``stability`` provider, called directly; no real geometry owner is imported."""
+import json
 from pathlib import Path
 
 import pytest
@@ -137,3 +138,83 @@ def test_refusals(name, arguments, code):
 def test_conforms_to_the_host():
     check = pytest.importorskip("anymcp.check")
     assert check.check_target("stability", "anystability.mcp_provider:provider") == []
+
+
+@pytest.mark.parametrize("content", ["null", "[]", "3", '"b1"', "false"])
+def test_a_snapshot_that_is_not_an_object_is_refused(tmp_path, monkeypatch, content):
+    from anystability.providers import h1_worker
+
+    jobs = []
+    monkeypatch.setattr(h1_worker, "run_job", jobs.append)
+    (tmp_path / "snap.json").write_text(content)
+    with pytest.raises(ValueError) as caught:
+        session(tmp_path).call("h1_query", {"snapshot_path": "snap.json", "draft_m": 1.0, "heel_rad": 0.0,
+                                            "trim_rad": 0.0, "allow_development": True})
+    assert caught.value.code == "BAD_ARGUMENTS" and not jobs
+
+
+def save_study(root, name="s.json", result=None, **changes):
+    wheel = root / "owner.whl"
+    wheel.write_bytes(b"not the pinned wheel")
+    data = study(openings=changes.pop("openings", [])).to_dict()
+    data.update(owner_wheel=str(wheel), **changes)
+    made = w.EngineeringStudy.from_dict(data)
+    w.save_stability_study(made, root / name, result=result(made) if result else None)
+
+
+def test_a_refused_calculation_keeps_the_last_good_result(saved_study):
+    save_study(saved_study, "no.json", allow_development=False)
+    one = session(saved_study)
+    good = one.call("equilibrium", {"study_path": "s.json"})
+    refused = one.call("equilibrium", {"study_path": "no.json"})
+    assert refused["status"] == "refused" and refused["kept_for_result"] is False
+    assert one.call("result", {})["result_identity"] == good["result_identity"]
+    alone = session(saved_study)
+    alone.call("equilibrium", {"study_path": "no.json"})
+    with pytest.raises(ValueError) as caught:
+        alone.call("result", {})
+    assert caught.value.code == "NO_RESULT"
+
+
+def test_a_large_equilibrium_is_paged(saved_study):
+    openings = [dict(name=f"opening-{index:04d}", point_body_m=[0.0, 0.0, -5.0], closing_status="open",
+                     limits_intact=True) for index in range(600)]
+    save_study(saved_study, "many.json", openings=openings)
+    one = session(saved_study)
+    made = one.call("gz_curve", dict(study_path="many.json", profile="preview", mode="free_trim",
+                                     heels_rad=[-0.1, 0.1], limit=1))
+    assert len(json.dumps(made)) < 10000
+    assert made["equilibrium"]["openings"]["total"] == 600 == made["equilibrium"]["openings_immersed"]
+    assert made["metrics"]["branches"]["positive"]["downflooding"]["openings"]["total"] == 600
+    later = one.call("result", {"limit": 1, "offset": 599})["equilibrium"]["openings"]["items"]
+    assert [item["name"] for item in later] == ["opening-0599"]
+
+
+def test_gz_curve_never_trusts_the_saved_result(tmp_path, monkeypatch):
+    heels = [-0.001, 0.001]
+    with monkeypatch.context() as patch:
+        patch.setattr(w, "_OwnerProvider", AnalyticProvider)
+        save_study(tmp_path, result=lambda made: w.calculate_gz_curve(made, heels_rad=heels, profile="preview"))
+    saved = w.load_stability_study(tmp_path / "s.json")[1]
+    assert saved.to_dict()["status"] == "complete"
+    # The real owner now: the file named as the wheel is not the pinned one.
+    with pytest.raises(StabilityError) as caught:
+        session(tmp_path).call("gz_curve", dict(study_path="s.json", profile="preview", mode="free_trim",
+                                                heels_rad=heels))
+    assert caught.value.code == "INTEGRITY_ERROR"
+
+
+@pytest.mark.parametrize("extra", [{"mode": "free_trim", "fixed_trim_rad": 0.05},
+                                   {"mode": "free_trim", "fixed_trim_rad": 0.0},
+                                   {"mode": "fixed_trim"}])
+def test_conflicting_or_missing_trim_is_refused(saved_study, extra):
+    with pytest.raises(ValueError) as caught:
+        session(saved_study).call("gz_curve", dict(study_path="s.json", profile="preview",
+                                                   heels_rad=[-0.1, 0.1], **extra))
+    assert caught.value.code == "BAD_ARGUMENTS"
+
+
+def test_an_oversized_integer_is_a_bad_argument():
+    with pytest.raises(ValueError) as caught:
+        session().call("reference_hydrostatics", {**PROJECT, "draft_m": 10**400})
+    assert caught.value.code == "BAD_ARGUMENTS"

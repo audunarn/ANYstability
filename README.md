@@ -126,6 +126,8 @@ box is analytical and upright only; H1 values are development estimates; the
 engineering equilibrium and GZ workflow needs numpy and the pinned owner build,
 is unqualified, and runs only on a saved study whose owner wheel lies under the
 server root. Missing owners are typed refusals. Nothing is written.
+A saved result is never used to seed a calculation, a refused calculation does
+not replace the last result, and points, failures and openings are paged.
 
 ## License
 

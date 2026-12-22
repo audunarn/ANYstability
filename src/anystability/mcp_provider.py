@@ -41,8 +41,9 @@ def _number(description: str, **bounds: float) -> dict:
 
 
 _PAGE = {
-    "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "points and failures returned, default 50"},
-    "offset": {"type": "integer", "minimum": 0, "description": "points and failures skipped, default 0"},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 500,
+              "description": "points, failures and openings returned, default 50"},
+    "offset": {"type": "integer", "minimum": 0, "description": "points, failures and openings skipped, default 0"},
 }
 _BOX = _schema({name: _number(f"box {name[:-2]}, m", exclusiveMinimum=0)
                 for name in ("length_m", "breadth_m", "height_m")}, ("length_m", "breadth_m", "height_m"))
@@ -99,8 +100,8 @@ _OPERATIONS = (
          "study_path": _STUDY,
          "profile": {"type": "string", "enum": ["preview", "full"],
                      "description": "preview: few heels, 90 s budget; full: -60..60 deg, 600 s"},
-         "mode": {"type": "string", "enum": ["free_trim", "fixed_trim"], "description": "trim treatment"},
-         "fixed_trim_rad": _number("trim for fixed_trim, rad"),
+         "mode": {"type": "string", "enum": ["free_trim", "fixed_trim"], "description": "trim treatment; fixed_trim needs fixed_trim_rad"},
+         "fixed_trim_rad": _number("trim, rad; required with fixed_trim, refused with free_trim"),
          "heels_rad": {"type": "array", "items": _number("rad"), "minItems": 1, "maxItems": 241,
                        "description": "heels to sample, rad; default is the profile's schedule"},
          "limit": _PAGE["limit"],
@@ -119,7 +120,7 @@ _GUIDE = (
     "need numpy and the pinned ANYgeometry 0.4.8 install plus its wheel; the two pins need separate "
     "environments. The capability matrix lists free-floating and GZ as not implemented/not qualified "
     "although the CLI has these commands: treat such results as unqualified. No criteria or rule check. "
-    "Results are not saved."
+    "A refused calculation does not replace the last result. Results are not saved."
 )
 
 
@@ -150,8 +151,11 @@ def _check(path: str, spec: Mapping[str, Any], value: Any) -> None:
     else:
         types = int if kind == "integer" else (int, float)
         ok = isinstance(value, types) and not isinstance(value, bool)
-        if ok and isinstance(value, float):
-            ok = math.isfinite(value)
+        if ok:
+            try:
+                ok = math.isfinite(value)
+            except OverflowError:  # an integer beyond float64
+                ok = False
     if ok and "enum" in spec:
         ok = value in spec["enum"]
     if ok and "minimum" in spec:
@@ -179,13 +183,23 @@ def _summarise(result: Any, arguments: Mapping[str, Any]) -> dict:
     data = result.to_dict()
     points = sorted(data["points"], key=lambda point: point["heel_rad"])
     work = data["work"]
+    # Openings are one per study opening, in two places: page both.
+    metrics, equilibrium = stability_metrics(result), data["equilibrium"]
+    if equilibrium is not None:
+        openings = equilibrium["openings"]
+        equilibrium = {**equilibrium, "openings": _page(openings, arguments),
+                       "openings_immersed": sum(bool(opening["immersed"]) for opening in openings)}
+    for branch in metrics["branches"].values():
+        limit = branch["downflooding"]
+        if limit is not None:
+            branch["downflooding"] = {**limit, "openings": _page(limit["openings"], arguments)}
     return {
         "status": data["status"],
         "result_identity": result.identity,
         "study_identity": data["study_identity"],
         "assurance": data["assurance"],
-        "equilibrium": data["equilibrium"],
-        "metrics": stability_metrics(result),
+        "equilibrium": equilibrium,
+        "metrics": metrics,
         "points": _page([{key: point.get(key) for key in _POINT_KEYS} for point in points], arguments),
         "failures": _page(data["failures"], arguments),
         "controls": data["request"]["controls"],
@@ -269,6 +283,10 @@ class _Session:
         snapshot = None
         if "snapshot_path" in arguments:
             snapshot = decode_json(read_bytes(self._context["resolve_read"](arguments["snapshot_path"])))
+            # A JSON null would otherwise select the B1 fixture below.
+            if not isinstance(snapshot, Mapping):
+                raise ProviderError("BAD_ARGUMENTS", "the snapshot file must hold a JSON object",
+                                    "$.snapshot_path")
         normal, offset = Pose(float(arguments["heel_rad"]), float(arguments["trim_rad"]),
                               -float(arguments["draft_m"])).waterplane()
         options = {key: arguments[key] for key in ("order", "rtol") if key in arguments}
@@ -287,7 +305,12 @@ class _Session:
 
         from .workflow import calculate_gz_curve, solve_floating_equilibrium
 
-        study, saved = self._study(arguments["study_path"])
+        if curve and (arguments["mode"] == "fixed_trim") != ("fixed_trim_rad" in arguments):
+            raise ProviderError("BAD_ARGUMENTS", "give fixed_trim_rad with mode fixed_trim, and only then",
+                                "$.fixed_trim_rad")
+        # Never seed from the saved result: the owner returns a matching one without
+        # authenticating its geometry runtime.
+        study = self._study(arguments["study_path"])[0]
         wheel = study.to_dict()["owner_wheel"]
         # The study names a file of its own: hold it to the same root.
         if not Path(wheel).is_absolute():
@@ -297,8 +320,7 @@ class _Session:
             if curve:
                 result = calculate_gz_curve(
                     study, profile=arguments["profile"], mode=arguments["mode"],
-                    fixed_trim_rad=arguments.get("fixed_trim_rad"), heels_rad=arguments.get("heels_rad"),
-                    seed_result=saved)
+                    fixed_trim_rad=arguments.get("fixed_trim_rad"), heels_rad=arguments.get("heels_rad"))
             else:
                 result = solve_floating_equilibrium(study)
         except ModuleNotFoundError as error:
@@ -313,6 +335,8 @@ class _Session:
                 error = failure["error"]
                 if error["code"] == "PROVIDER_UNAVAILABLE":
                     raise ProviderError(error["code"], error["message"], details=error.get("details"))
+        if data["status"] == "refused":
+            return {**_summarise(result, arguments), "kept_for_result": False}
         self._last = result
         return _summarise(result, arguments)
 
