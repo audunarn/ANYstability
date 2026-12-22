@@ -335,7 +335,7 @@ class _Session:
                 error = failure["error"]
                 if error["code"] == "PROVIDER_UNAVAILABLE":
                     raise ProviderError(error["code"], error["message"], details=error.get("details"))
-        if data["status"] == "refused":
+        if data["status"] == "refused" or (data["equilibrium"] is None and not data["points"]):
             return {**_summarise(result, arguments), "kept_for_result": False}
         self._last = result
         return _summarise(result, arguments)

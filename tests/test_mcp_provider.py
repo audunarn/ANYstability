@@ -218,3 +218,14 @@ def test_an_oversized_integer_is_a_bad_argument():
     with pytest.raises(ValueError) as caught:
         session().call("reference_hydrostatics", {**PROJECT, "draft_m": 10**400})
     assert caught.value.code == "BAD_ARGUMENTS"
+
+
+def test_an_unresolved_equilibrium_keeps_the_last_good_result(saved_study):
+    one = session(saved_study)
+    good = one.call("equilibrium", {"study_path": "s.json"})
+    draft = good["equilibrium"]["pose"]["origin_z_m"] if "pose" in good["equilibrium"] else -1.0
+    save_study(saved_study, "off.json", pose_bounds=[[draft + 0.07, draft + 0.1], [-0.5, 0.5], [-0.3, 0.3]],
+               initial_pose={**study().to_dict()["initial_pose"], "origin_z_m": draft + 0.08})
+    lost = one.call("equilibrium", {"study_path": "off.json"})
+    assert lost["equilibrium"] is None and lost["kept_for_result"] is False
+    assert one.call("result", {})["result_identity"] == good["result_identity"]
