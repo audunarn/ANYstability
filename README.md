@@ -116,6 +116,21 @@ See `CHECKPOINT.md`, `docs/capability_matrix.md`, `docs/provider_contract.md`,
 `docs/qualification/s2_h1_development_evidence.json` for evidence and remaining
 gates. The full controlling `docs/IMPLEMENTATION_PLAN.md` is unchanged.
 
+## Use from an LLM (MCP)
+
+The package registers the domain `stability` for the `anymcp` host (entry point
+group `anymcp.providers`; no extra dependency here). Operations:
+`capabilities`, `reference_hydrostatics`, `reference_equilibrium`, `h1_query`,
+`equilibrium`, `gz_curve` and `result`. Limits are those above: the reference
+box is analytical and upright only; H1 values are development estimates; the
+engineering equilibrium and GZ workflow needs numpy and the pinned owner build,
+is unqualified, and runs only on a saved study whose owner wheel lies under the
+server root. Missing owners are typed refusals. Nothing is written.
+A saved result is never used to seed a calculation. `result` shows the latest
+run that returned a result, also an incomplete one. The last 8 stay available by
+`result_identity`; `list_runs` names them.
+Points, failures and openings are paged.
+
 ## License
 
 MPL-2.0. See `LICENSE` and `NOTICE`.
