@@ -118,8 +118,8 @@ gates. The full controlling `docs/IMPLEMENTATION_PLAN.md` is unchanged.
 
 ## Use from an LLM (MCP)
 
-The package registers the domain `stability` for the `anymcp` host (entry point
-group `anymcp.providers`; no extra dependency here). Operations:
+The package registers the domain `stability` for the `anyxmcp` host (entry point
+group `anyxmcp.providers`; no extra dependency here). Operations:
 `capabilities`, `reference_hydrostatics`, `reference_equilibrium`, `h1_query`,
 `equilibrium`, `gz_curve` and `result`. Limits are those above: the reference
 box is analytical and upright only; H1 values are development estimates; the

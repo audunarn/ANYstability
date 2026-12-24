@@ -136,7 +136,7 @@ def test_refusals(name, arguments, code):
 
 
 def test_conforms_to_the_host():
-    check = pytest.importorskip("anymcp.check")
+    check = pytest.importorskip("anyxmcp.check")
     assert check.check_target("stability", "anystability.mcp_provider:provider") == []
 
 

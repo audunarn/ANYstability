@@ -1,4 +1,4 @@
-"""ANYstability operations for the ``anymcp`` provider contract, version 1.
+"""ANYstability operations for the ``anyxmcp`` provider contract, version 1.
 
 Exposes what the CLI and API offer: capability status, the analytical reference
 box (hydrostatics and fixed-attitude vertical equilibrium), the development-only
